@@ -30,7 +30,7 @@ export default function DesktopCart({ cart, restaurant, incCart, decCart, onRevi
       <div className="head">
         <div className="label">your basket from</div>
         <div className="title">{restaurant}</div>
-        <div className="rest">single restaurant · COD</div>
+        <div className="rest">single restaurant</div>
       </div>
       <div className="items">
         {items.map((it) => (

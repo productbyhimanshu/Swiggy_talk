@@ -70,4 +70,12 @@ async def test_place_food_order_sends_swiggy_format(authed, monkeypatch):
     out = await SwiggyApiClient().place_food_order(address_id="addr1")
     assert sent == {"addressId": "addr1", "paymentMethod": "Cash"}
     assert out == {"orderId": "42"}
+
+    sent.clear()
+    await SwiggyApiClient().place_food_order(address_id="addr1", payment_method="UPI", upi_qr=True)
+    assert sent == {"addressId": "addr1", "paymentMethod": "UPI", "generateUPIQR": True}
+
+    sent.clear()
+    await SwiggyApiClient().confirm_order({"paasId": "p", "orderId": "9", "addressId": "addr1", "lat": 1.0, "lng": 2.0})
+    assert sent == {"orderId": "9", "addressId": "addr1", "lat": 1.0, "lng": 2.0}  # Food doesn't take paasId
     get_settings.cache_clear()

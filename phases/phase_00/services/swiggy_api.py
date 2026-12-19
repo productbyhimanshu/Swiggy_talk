@@ -21,6 +21,8 @@ WRITE_TOOLS = frozenset(
         "flush_food_cart",
         "apply_food_coupon",
         "place_food_order",
+        "check_payment_status",  # Swiggy may auto-confirm the order on this call
+        "confirm_order",
     }
 )
 
@@ -98,18 +100,35 @@ class SwiggyApiClient:
         self,
         address_id: str,
         payment_method: str = "Cash",
-        note_to_restaurant: str | None = None,
+        upi_qr: bool = False,
     ) -> Any:
         """Place a real food order (gated by ORDER_ENABLED). Returns structuredContent.
 
         Swiggy places whatever is in the user's Swiggy cart — callers must
         verify that cart first. Cash on delivery is `paymentMethod="Cash"`.
+
+        UPI is `paymentMethod="UPI"` with upi_qr=True. That order is NOT placed
+        yet: Swiggy returns status PENDING_PAYMENT and a `bridgeUrl` page that
+        shows a QR on desktop and opens the UPI app on a phone.
         """
         assert_orders_enabled()
         args: dict[str, Any] = {"addressId": address_id, "paymentMethod": payment_method}
-        if note_to_restaurant:
-            args["noteToRestaurant"] = note_to_restaurant
+        if upi_qr:
+            args["generateUPIQR"] = True
         return await self._invoke_tool(ORDER_TOOL, args, structured=True)
+
+    async def check_payment_status(self, payment: dict[str, Any]) -> Any:
+        """One status read for a UPI payment: paasId, orderId, addressId, cartId, lat, lng."""
+        return await self._invoke_tool("check_payment_status", payment, structured=True)
+
+    async def confirm_order(self, payment: dict[str, Any]) -> Any:
+        """Finalise a UPI order (safe to repeat). Food takes everything except paasId.
+
+        Not behind ORDER_ENABLED: someone who has already paid must still get
+        their order if ordering is switched off in the meantime.
+        """
+        args = {k: v for k, v in payment.items() if k != "paasId"}
+        return await self._invoke_tool("confirm_order", args, structured=True)
 
     async def get_addresses(self) -> Any:
         """Convenience wrapper for Phase 0 smoke test."""

@@ -73,11 +73,11 @@ def handle_schedule(
         target = datetime.fromisoformat(proposal["delivery_target"]).strftime("%I:%M %p").lstrip("0")
         return [
             {
-                "text": f"Locked in! 🔒 I'll place the order at {fire_at} so it lands by {target}.",
+                "text": f"Noted! 🕐 I can't order on a timer yet, so come back at {fire_at} and tap Place order to get it by {target}.",
                 "quick_replies": [],
             },
             {
-                "text": "I'll double-check the restaurant is open before firing. Say \"cancel\" anytime to call it off.",
+                "text": "Nothing is ordered until you tap Place order.",
                 "quick_replies": ["Cancel schedule", "Order now instead"],
             },
         ]
@@ -123,18 +123,18 @@ def handle_schedule(
     target_fmt = delivery_target.strftime("%I:%M %p").lstrip("0")
     bubbles = [
         {
-            "text": f"Got it — {target_fmt} delivery 🕐 I'd place the order at {fire_at} "
+            "text": f"Got it — {target_fmt} delivery 🕐 You'd need to order at {fire_at} "
                     f"(ETA {timing_info['eta_minutes']} min + 5 min buffer).",
             "quick_replies": [],
         },
         {
-            "text": "Lock this in?",
+            "text": "Want me to note that time?",
             "quick_replies": ["Confirm schedule", "Change time", "Order now instead"],
         },
     ]
     if timing_info["warn_far_ahead"]:
         bubbles.insert(1, {
-            "text": "Heads up: that's quite far out — ETAs might change, so I'll re-check closer to the time. ⚠️",
+            "text": "Heads up: that's quite far out — ETAs might change, so check again closer to the time. ⚠️",
             "quick_replies": [],
         })
     return bubbles
@@ -185,7 +185,7 @@ def propose_schedule_after_search(
     fire_at = timing_info["fire_at"].strftime("%I:%M %p").lstrip("0")
     target_fmt = delivery_target.strftime("%I:%M %p").lstrip("0")
     return [{
-        "text": f"Want me to time the order so it arrives by {target_fmt}? "
-                f"I'd fire it at {fire_at}.",
+        "text": f"To get it by {target_fmt}, you'd need to order at {fire_at}. "
+                "Want me to note that time?",
         "quick_replies": ["Yes, schedule it", "No, order now"],
     }]

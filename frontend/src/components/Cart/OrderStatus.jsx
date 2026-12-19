@@ -62,7 +62,7 @@ export default function OrderStatus({ open, onClose, placed }) {
             {orderId ? <>order id <code style={code}>{orderId}</code></> : "confirmation incoming"}
           </div>
           {placed?.eta && (
-            <div style={etaText}>~{placed.eta} min · COD ₹{placed?.total?.toFixed?.(0) ?? placed?.total}</div>
+            <div style={etaText}>~{placed.eta} min · ₹{placed?.total?.toFixed?.(0) ?? placed?.total} {placed.payment === "UPI" ? "paid by UPI" : "on delivery"}</div>
           )}
         </div>
 

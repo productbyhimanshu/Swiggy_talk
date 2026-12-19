@@ -160,12 +160,8 @@ def pre_order_check(
 
 def execute_scheduled_order(job_id: str) -> dict:
     """
-    Fire a scheduled order job.
-
-    Phase 11: place_food_order is STUBBED — assert_orders_enabled() will raise
-    OrderDisabledError while ORDER_ENABLED=false. This is intentional and tested.
-
-    Phase 13 will wire the real endpoint here once the eval gate passes.
+    Run the checks for a scheduled job. It never places an order: timed
+    ordering isn't built, so the best outcome is reason="not_supported".
     """
     job = _jobs.get(job_id)
     if job is None:
@@ -187,12 +183,14 @@ def execute_scheduled_order(job_id: str) -> dict:
     try:
         # SAFETY GATE — raises OrderDisabledError until Phase 12 gate passes
         assert_orders_enabled()
-        # Phase 13 only: real place_food_order would go here
-        # result = swiggy_client.place_food_order(...)
-        job.fired = True
-        job.result = {"placed": True}
-        log.info("execute_scheduled_order: fired job=%s", job_id)
-        return {"ok": True, "result": job.result}
+        # Timed ordering isn't built. Never report success here: only
+        # /api/order/place talks to Swiggy and confirms a real order.
+        log.warning("execute_scheduled_order: timed ordering not built, nothing ordered job=%s", job_id)
+        return {
+            "ok": False,
+            "reason": "not_supported",
+            "detail": "Bhook can't order on a timer yet. Nothing was ordered.",
+        }
 
     except OrderDisabledError as exc:
         log.info("execute_scheduled_order: blocked by order guard job=%s err=%s", job_id, exc)

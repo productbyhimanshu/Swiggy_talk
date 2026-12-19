@@ -254,6 +254,18 @@ def test_execute_blocked_by_order_guard():
     assert job.fired is False
 
 
+def test_execute_never_claims_an_order_when_ordering_is_on():
+    """11.E7e — with ordering enabled, a scheduled job must not report a fake success."""
+    job_info = create_job("s9", _future(hours=2), "30 mins")
+
+    with patch("phases.phase_11.services.scheduler.assert_orders_enabled"):
+        result = execute_scheduled_order(job_info["job_id"])
+
+    assert result["ok"] is False
+    assert result["reason"] == "not_supported"
+    assert get_job(job_info["job_id"]).fired is False
+
+
 def test_execute_unknown_job():
     """11.E7b — unknown job_id → job_not_found without crash."""
     result = execute_scheduled_order("totally_fake_id")

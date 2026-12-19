@@ -25,7 +25,7 @@ from phases.phase_00.logging_setup import get_logger
 from phases.phase_01.models.intent import UserIntent
 from phases.phase_01.models.state import ConversationState, check_staleness
 from phases.phase_02.orchestrator import classify, Route
-from phases.phase_03.agents.intent_parser import parse_intent
+from phases.phase_03.agents.intent_parser import basic_intent, parse_intent
 from phases.phase_04.services.swiggy_read import SwiggyReadClient
 from phases.phase_06.handlers.opener import build_opener
 from phases.phase_06.orchestrator import route_message
@@ -322,13 +322,13 @@ async def stream_response(request: ChatRequest, client_request: Request):
             state.current_intent = intent
         except Exception as exc:
             log.error("intent_parse_failed", error=str(exc))
-            # Fallback: keep the prior intent only if it has a real signal,
-            # otherwise use the raw message as search_query so the validator
-            # doesn't block.
-            if prior_intent and any([prior_intent.search_query, prior_intent.mood, prior_intent.diet, prior_intent.cuisine]):
-                intent = prior_intent
-            else:
-                intent = UserIntent(search_query=msg)
+            # The LLM is unreachable: read budget and diet with simple rules.
+            # Only a refinement ("under 200") keeps the earlier request; a new
+            # one must not be answered with the previous search.
+            intent = basic_intent(msg)
+            if route == Route.REFINE and prior_intent is not None:
+                intent = _merge_intents(prior_intent, intent.model_copy(update={"search_query": None}))
+            state.current_intent = intent
     else:
         intent = state.current_intent or UserIntent()
 

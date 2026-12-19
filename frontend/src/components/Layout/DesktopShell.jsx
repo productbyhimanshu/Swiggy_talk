@@ -14,6 +14,8 @@ import DishCardList from "../Recommendations/DishCardList";
 import DesktopCart from "../Cart/DesktopCart";
 import ReviewSheet from "../Cart/ReviewSheet";
 import OrderStatus from "../Cart/OrderStatus";
+import PendingOrder from "../Cart/PendingOrder";
+import { usePendingOrder } from "../../hooks/usePendingOrder";
 import { apiFetch } from "../../api/fetch";
 
 export default function DesktopShell({ shape = "rounded", layout = "carousel", density = "default" }) {
@@ -23,6 +25,8 @@ export default function DesktopShell({ shape = "rounded", layout = "carousel", d
   const [input, setInput]       = useState("");
   const [reviewOpen, setReview] = useState(false);
   const [placed, setPlaced]     = useState(null);
+  const [checkedApp, setCheckedApp] = useState(false);
+  const order = usePendingOrder();
   const streamRef = useRef();
 
   const isEmpty  = chat.messages.length === 0;
@@ -32,6 +36,13 @@ export default function DesktopShell({ shape = "rounded", layout = "carousel", d
     const el = streamRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [chat.messages, chat.isTyping]);
+
+  function handlePlaced(data) {
+    order.clear();
+    setPlaced(data);
+    setReview(false);
+    cartState.clearCart();
+  }
 
   function handleSend() {
     const text = input.trim();
@@ -52,7 +63,7 @@ export default function DesktopShell({ shape = "rounded", layout = "carousel", d
           restaurant_name: dish.restaurant || dish.name,
         }),
       }).catch(() => {});
-      chat.sendMessage(`add ${dish.name.toLowerCase()}`);
+      chat.sendMessage(`add ${dish.name.toLowerCase()}`, { auto: true });
     }
   }
 
@@ -143,7 +154,7 @@ export default function DesktopShell({ shape = "rounded", layout = "carousel", d
           <div className="tag"><span className="live" />online</div>
         </div>
         <div className="stream" ref={streamRef}>
-          {isEmpty && <EmptyHello chips={null} onChip={chat.sendMessage} />}
+          {isEmpty && <EmptyHello chips={null} onChip={(text) => chat.sendMessage(text)} />}
           {chat.messages.map((msg) => {
             if (msg.type === "cards") {
               return (
@@ -180,7 +191,7 @@ export default function DesktopShell({ shape = "rounded", layout = "carousel", d
           onSend={handleSend}
           disabled={chat.isTyping}
           seeds={isEmpty ? COMPOSER_SEEDS : null}
-          onSeed={chat.sendMessage}
+          onSeed={(text) => chat.sendMessage(text)}
         />
       </div>
 
@@ -190,7 +201,7 @@ export default function DesktopShell({ shape = "rounded", layout = "carousel", d
         restaurant={cartState.cartRest}
         incCart={cartState.incCart}
         decCart={cartState.decCart}
-        onReview={() => setReview(true)}
+        onReview={() => { setCheckedApp(false); setReview(true); }}
       />
 
       <ReviewSheet
@@ -199,10 +210,19 @@ export default function DesktopShell({ shape = "rounded", layout = "carousel", d
         sessionId={chat.sessionId}
         cart={cartState.cart}
         restaurant={cartState.cartRest}
-        onPlaced={(data) => {
-          setPlaced(data);
-          setReview(false);
-          cartState.clearCart?.();
+        checkedApp={checkedApp}
+        onPlaced={handlePlaced}
+        onPending={(data) => { order.start(data); setReview(false); }}
+      />
+
+      <PendingOrder
+        pending={order.pending}
+        onPlaced={handlePlaced}
+        onDismiss={order.clear}
+        onRetry={(checked) => {
+          order.clear();
+          setCheckedApp(checked);
+          if (cartState.cartCount > 0) setReview(true);
         }}
       />
 
@@ -223,7 +243,7 @@ export default function DesktopShell({ shape = "rounded", layout = "carousel", d
           onConfirm={() => {
             const dish = cartState.pendingSwitch.dish;
             cartState.confirmSwitch();
-            chat.sendMessage(`add ${dish.name.toLowerCase()}`);
+            chat.sendMessage(`add ${dish.name.toLowerCase()}`, { auto: true });
           }}
           onCancel={cartState.cancelSwitch}
         />

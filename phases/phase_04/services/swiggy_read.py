@@ -224,6 +224,11 @@ class SwiggyReadClient:
         # Keep only COD-compatible coupons
         return [c for c in raw if _is_cod_compatible(c)]
 
+    async def get_payment_options(self, address_id: str) -> dict:
+        """Payment methods Swiggy offers for the current cart (structuredContent)."""
+        result = await self._call("get_payment_options", {"addressId": address_id}, structured=True)
+        return result if isinstance(result, dict) else {}
+
     async def track_food_order(self, order_id: str) -> dict:
         """Track order status — read-only. Swiggy: {orders: [...], statusMessage}."""
         result = await self._call("track_food_order", {"orderId": order_id}, structured=True)

@@ -99,32 +99,40 @@ Output ONLY this JSON: {"search_terms": ["...", "..."], "reasoning": "..."}.
 """
 
 
-def _fallback(intent: UserIntent) -> ExpandedIntent:
-    """Deterministic fallback when LLM is unreachable."""
-    mood = (intent.mood or "").lower()
-    diet = (intent.diet or "").lower()
-    q = (intent.search_query or "").lower()
+# Used only when the AI can't be reached. First match wins.
+_FALLBACK_TERMS: list[tuple[str, list[str]]] = [
+    (r"sweet|dessert|meetha|mithai", ["gulab jamun", "ice cream", "brownie", "cake"]),
+    (r"coffee|chai|\btea\b", ["coffee", "tea", "sandwich", "croissant"]),
+    (r"healthy|protein|diet|\bfit\b", ["salad", "grilled chicken", "grilled paneer", "soup"]),
+    (r"spicy|teekha|masaledar", ["chilli chicken", "chilli paneer", "schezwan noodles", "kolhapuri"]),
+    (r"snack|savou?ry|namkeen|munch", ["samosa", "pakora", "chaat", "sandwich"]),
+    (r"light|halka", ["salad", "soup", "wrap", "idli"]),
+    (r"breakfast|nashta|morning", ["dosa", "paratha", "poha", "idli"]),
+    (r"comfort|rain|cozy|cosy|ghar", ["dal makhani", "khichdi", "butter chicken", "biryani"]),
+    (r"quick|fast|jaldi", ["roll", "burger", "sandwich", "momos"]),
+    (r"filling|heavy|hungry|bhook", ["thali", "biryani", "naan", "paratha"]),
+    (r"celebrat|party|treat", ["kebab", "biryani", "pizza", "cake"]),
+    (r"lunch", ["thali", "biryani", "rice bowl", "chole bhature"]),
+    (r"dinner|tonight", ["butter chicken", "paneer butter masala", "biryani", "thali"]),
+]
+_NON_VEG = re.compile(r"chicken|mutton|fish|egg|kebab")
+_NO_FOOD_WORDS = re.compile(
+    r"\b(something|anything|some|any|food|eat|order|surprise|me|new|try|hungry|veg|non|nonveg|under|below|for|"
+    r"the|a|i|want|give|show|please|good|nice|rs|rupees|options?|what|whats|nearby)\b")
 
-    if "healthy" in q or diet == "healthy":
-        terms = ["salad", "grilled", "soup", "thali"]
-    elif "snack" in q or "snacks" in q:
-        terms = ["samosa", "pakora", "chaat", "sandwich"]
-    elif mood == "comfort":
-        terms = ["biryani", "butter chicken", "dal makhani", "thali"]
-    elif mood == "heavy" or "filling" in q:
-        terms = ["thali", "biryani", "kebab", "naan"]
-    elif mood == "light":
-        terms = ["salad", "soup", "wrap", "sandwich"]
-    elif mood == "celebratory":
-        terms = ["kebab", "biryani", "dessert", "tikka"]
-    elif "breakfast" in q:
-        terms = ["dosa", "paratha", "poha", "sandwich"]
-    elif "lunch" in q:
-        terms = ["thali", "biryani", "rice bowl", "chinese"]
-    elif "dinner" in q:
-        terms = ["biryani", "butter chicken", "thali", "kebab"]
-    else:
-        terms = ["biryani", "thali", "north indian", "chinese"]
+
+def _fallback(intent: UserIntent) -> ExpandedIntent:
+    """Keyword rules for when the LLM is unreachable."""
+    query = (intent.search_query or "").lower()
+    text = " ".join(filter(None, [query, intent.mood, intent.diet])).lower()
+    terms = next((t for pattern, t in _FALLBACK_TERMS if re.search(pattern, text)), None)
+    if terms is None:
+        # An unfamiliar word is probably a dish ("rasgulla"): search for it
+        # rather than answering with something the user didn't ask for.
+        dish = " ".join(_NO_FOOD_WORDS.sub(" ", re.sub(r"[^a-z ]", " ", query)).split())
+        terms = [dish[:30]] if dish else ["biryani", "thali", "north indian", "chinese"]
+    if intent.veg_nonveg == "veg":
+        terms = [t for t in terms if not _NON_VEG.search(t)]
     return ExpandedIntent(search_terms=terms, reasoning="fallback (LLM unavailable)")
 
 

@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef } from "react";
 import { apiFetch } from "../api/fetch";
+import { markStudy } from "../study";
 
 // Optimistic cart (architecture §9): the UI updates instantly and the whole
 // basket is mirrored to Swiggy in the background via /api/cart/sync —
@@ -71,6 +72,7 @@ export function useCart(sessionId) {
       cartRef.current = next;
       setCart(next);
       setCartRest(restaurant);
+      if (Object.keys(next).length) markStudy("first_add");
       syncToBackend(next);
     },
     [syncToBackend]

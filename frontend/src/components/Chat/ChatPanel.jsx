@@ -15,6 +15,8 @@ import CartBar from "../Cart/CartBar";
 import BasketSheet from "../Cart/BasketSheet";
 import ReviewSheet from "../Cart/ReviewSheet";
 import OrderStatus from "../Cart/OrderStatus";
+import PendingOrder from "../Cart/PendingOrder";
+import { usePendingOrder } from "../../hooks/usePendingOrder";
 import { apiFetch } from "../../api/fetch";
 
 export default function ChatPanel({ shape = "rounded", layout = "carousel", density = "default" }) {
@@ -25,6 +27,8 @@ export default function ChatPanel({ shape = "rounded", layout = "carousel", dens
   const [basketOpen, setBasketOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [placed, setPlaced]         = useState(null);
+  const [checkedApp, setCheckedApp] = useState(false);
+  const order = usePendingOrder();
   const streamRef = useRef();
 
   const isEmpty   = chat.messages.length === 0;
@@ -34,6 +38,13 @@ export default function ChatPanel({ shape = "rounded", layout = "carousel", dens
     const el = streamRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [chat.messages, chat.isTyping]);
+
+  function handlePlaced(data) {
+    order.clear();
+    setPlaced(data);
+    setReviewOpen(false);
+    cartState.clearCart();
+  }
 
   function handleSend() {
     const text = input.trim();
@@ -55,7 +66,7 @@ export default function ChatPanel({ shape = "rounded", layout = "carousel", dens
           restaurant_name: dish.restaurant || dish.name,
         }),
       }).catch(() => {});
-      chat.sendMessage(`add ${dish.name.toLowerCase()}`);
+      chat.sendMessage(`add ${dish.name.toLowerCase()}`, { auto: true });
     }
   }
 
@@ -145,7 +156,7 @@ export default function ChatPanel({ shape = "rounded", layout = "carousel", dens
         restaurant={cartState.cartRest}
         incCart={cartState.incCart}
         decCart={cartState.decCart}
-        onReview={() => setReviewOpen(true)}
+        onReview={() => { setCheckedApp(false); setReviewOpen(true); }}
       />
 
       <ReviewSheet
@@ -154,10 +165,19 @@ export default function ChatPanel({ shape = "rounded", layout = "carousel", dens
         sessionId={chat.sessionId}
         cart={cartState.cart}
         restaurant={cartState.cartRest}
-        onPlaced={(data) => {
-          setPlaced(data);
-          setReviewOpen(false);
-          cartState.clearCart?.();
+        checkedApp={checkedApp}
+        onPlaced={handlePlaced}
+        onPending={(data) => { order.start(data); setReviewOpen(false); }}
+      />
+
+      <PendingOrder
+        pending={order.pending}
+        onPlaced={handlePlaced}
+        onDismiss={order.clear}
+        onRetry={(checked) => {
+          order.clear();
+          setCheckedApp(checked);
+          if (cartState.cartCount > 0) setReviewOpen(true);
         }}
       />
 
@@ -175,7 +195,7 @@ export default function ChatPanel({ shape = "rounded", layout = "carousel", dens
           onConfirm={() => {
             const dish = cartState.pendingSwitch.dish;
             cartState.confirmSwitch();
-            chat.sendMessage(`add ${dish.name.toLowerCase()}`);
+            chat.sendMessage(`add ${dish.name.toLowerCase()}`, { auto: true });
           }}
           onCancel={cartState.cancelSwitch}
         />

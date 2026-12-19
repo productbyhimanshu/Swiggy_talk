@@ -1,4 +1,4 @@
-"""Phase 13 — review summary + user-confirmed place_food_order (cash on delivery).
+"""Phase 13 — review summary + user-confirmed place_food_order (cash or UPI).
 
 Order safety (architecture §5, §19):
   • Real `place_food_order` is guarded by ORDER_ENABLED (set in .env); when
@@ -6,11 +6,17 @@ Order safety (architecture §5, §19):
   • Swiggy places whatever is in the user's *Swiggy* cart, so the only cart
     that counts is the live one from get_food_cart. Before placing, the cart
     is rebuilt from the items the user confirmed and must read back matching.
-  • Success means Swiggy returned an order id, or the order is visible in the
-    user's active orders. Anything else is reported as a failure.
-  • One placement at a time per session, no placement while an order from
-    the same restaurant is still active, and after an unconfirmed attempt the
-    session is held off briefly so a retry can't create a duplicate.
+  • Success means Swiggy returned a placed order, or a new order is visible in
+    the user's active orders. Anything else is never shown as placed.
+  • Unclear answers (timeouts, server errors) return status "checking" and the
+    browser calls /api/order/check 5 times over about a minute. Still missing
+    isn't proof it failed, so the user checks the Swiggy app before retrying.
+  • UPI returns "awaiting_payment" with Swiggy's payment page; /api/order/check
+    then follows the payment until Swiggy reports a result or the time runs out.
+  • What is being checked travels in a signed token, not server memory, so a
+    server restart can't lose track of someone who has already paid.
+  • One placement at a time per person, no placement while an order from the
+    same restaurant is active or an earlier attempt is still unresolved.
   • confirmed=True is mandatory; missing it returns 400.
 """
 
@@ -26,8 +32,10 @@ from pydantic import BaseModel, Field
 
 from phases.phase_00.config import get_settings
 from phases.phase_00.logging_setup import get_logger
+from phases.phase_00.services.identity import current_uid_var, sign_payload, verify_payload
 from phases.phase_00.services.order_guard import OrderDisabledError
-from phases.phase_00.services.swiggy_api import SwiggyApiClient
+from phases.phase_00.services.swiggy_api import SwiggyApiClient, SwiggyApiError
+from phases.phase_00.services.swiggy_auth import ReauthRequired
 from phases.phase_04.services.swiggy_read import SwiggyReadClient
 from phases.phase_07.session import get_session
 
@@ -37,9 +45,22 @@ router = APIRouter(prefix="/api/order", tags=["order"])
 _CART_CAP = 1000  # ₹ — Swiggy Builders Club cap (architecture §2)
 _RETRY_HOLDOFF_SECONDS = 180
 
+# Unclear attempt: 5 checks in about a minute. Swiggy asks for 2-5s before the first.
+_CHECKS = 5
+_FIRST_CHECK_MS = 3_000
+_CHECK_EVERY_MS = 14_000
+_PENDING_PURPOSE = "order_pending"
+
 # Per-process guards (single worker today; move to Redis with more workers).
 _place_locks: dict[str, asyncio.Lock] = {}
-_unconfirmed_attempt_at: dict[str, float] = {}
+_hold_until: dict[str, float] = {}
+_recorded_orders: set[str] = set()
+
+
+def _guard_key(session_id: str) -> str:
+    """Per person, not per chat: a refresh starts a new session but must not
+    lift the duplicate-order hold."""
+    return current_uid_var.get() or session_id
 
 
 # ── Schemas ───────────────────────────────────────────────────────────────────
@@ -70,10 +91,16 @@ class PlaceOrderRequest(BaseModel):
         default=False,
         description="User must explicitly confirm via the Review screen CTA.",
     )
-    payment_method: str = Field(default="COD", description="Cash on delivery only in v1.")
+    payment_method: str = Field(default="COD", description="COD or UPI.")
+    # After an unclear attempt: the user looked in the Swiggy app and the order isn't there.
+    checked_app: bool = False
     items: list[ClientCartItem] = Field(default_factory=list)
     restaurant_id: str | None = None
     restaurant_name: str | None = None
+
+
+class CheckRequest(BaseModel):
+    token: str = Field(max_length=20_000)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -241,6 +268,31 @@ def _order_id_from(result: Any) -> str | None:
     return None
 
 
+def _payment_options(raw: Any) -> dict[str, Any]:
+    """cod: True/False as Swiggy reports it, None when Swiggy doesn't mention cash."""
+    raw = raw if isinstance(raw, dict) else {}
+    cod = raw.get("cod")
+    qr = ((raw.get("platforms") or {}).get("desktop") or {}).get("methods") or []
+    return {
+        "cod": bool(cod.get("available")) if isinstance(cod, dict) else None,
+        "upi": any(isinstance(m, dict) and m.get("kind") == "qr" for m in qr),
+    }
+
+
+def _is_pending_payment(result: Any) -> bool:
+    return isinstance(result, dict) and (
+        str(result.get("status")).upper() == "PENDING_PAYMENT"
+        or str(result.get("normalizedStatus")).lower() == "pending")
+
+
+def _clearly_rejected(exc: Exception) -> bool:
+    """True only when Swiggy refused the order. After a timeout, network or
+    server error the order may exist, so those must not read as "not ordered"."""
+    if not isinstance(exc, SwiggyApiError) or not 400 <= (exc.status_code or 0) < 500:
+        return False
+    return not re.search(r"\b5\d\d\b|time[d -]*out|internal server|gateway", str(exc), re.IGNORECASE)
+
+
 def _matches_restaurant(order: dict, restaurant_id: Any, restaurant_name: Any) -> bool:
     if restaurant_id and str(order.get("restaurantId")) == str(restaurant_id):
         return True
@@ -294,13 +346,21 @@ async def order_review(req: ReviewRequest) -> dict[str, Any]:
         "chip":  getattr(state, "address_chip", None),
         "text":  getattr(state, "address_text", None),
     }
+    summary["payment_options"] = {"cod": None, "upi": False}
+    if not issues:
+        try:
+            summary["payment_options"] = _payment_options(await read.get_payment_options(state.address_id))
+        except ReauthRequired:
+            raise
+        except Exception as exc:
+            log.warning("payment_options_failed", error=str(exc))
     summary["can_place_order"] = settings.orders_allowed and not issues
     summary["issues"] = issues
     summary["orders_enabled"] = settings.orders_allowed
     if not settings.orders_allowed:
         summary["disabled_reason"] = (
-            "Orders are off. Set ORDER_ENABLED=true in .env (demo mode) "
-            "to enable the Place Order CTA."
+            "Ordering through Bhook is switched off right now. "
+            "You can still order these dishes in the Swiggy app."
         )
     log.info(
         "order_review_built",
@@ -317,15 +377,15 @@ async def order_review(req: ReviewRequest) -> dict[str, Any]:
 
 @router.post("/place")
 async def place_order(req: PlaceOrderRequest) -> dict[str, Any]:
-    """Place a real Swiggy cash-on-delivery order for exactly the confirmed basket."""
+    """Place a real Swiggy order (cash or UPI) for exactly the confirmed basket."""
     if not req.confirmed:
         raise HTTPException(400, "User must confirm order via the Review screen.")
-    if req.payment_method.upper() not in ("COD", "CASH"):
-        raise HTTPException(400, "Only cash on delivery is supported in v1.")
+    if req.payment_method.upper() not in ("COD", "CASH", "UPI"):
+        raise HTTPException(400, "Pay with cash on delivery or UPI.")
     if not req.items:
         raise HTTPException(400, "Cart is empty.")
 
-    lock = _place_locks.setdefault(req.session_id, asyncio.Lock())
+    lock = _place_locks.setdefault(_guard_key(req.session_id), asyncio.Lock())
     if lock.locked():
         raise HTTPException(409, "Your order is already being placed — hang on.")
     async with lock:
@@ -333,12 +393,11 @@ async def place_order(req: PlaceOrderRequest) -> dict[str, Any]:
 
 
 async def _place_locked(req: PlaceOrderRequest) -> dict[str, Any]:
-    last = _unconfirmed_attempt_at.get(req.session_id)
-    if last and time.time() - last < _RETRY_HOLDOFF_SECONDS:
+    key = _guard_key(req.session_id)
+    if time.time() < _hold_until.get(key, 0) and not req.checked_app:
         raise HTTPException(
             409,
-            "Your last attempt wasn't confirmed by Swiggy. Check your Swiggy app "
-            "before trying again (wait a couple of minutes).",
+            "Your last attempt wasn't settled yet. Check your Swiggy app before trying again.",
         )
 
     state = get_session(req.session_id)
@@ -377,57 +436,175 @@ async def _place_locked(req: PlaceOrderRequest) -> dict[str, Any]:
         raise HTTPException(409, f"You already have an active order from {rest_name}. Check Swiggy first.")
     known_ids = {str(o.get("orderId")) for o in active_before}
 
+    order = {
+        "u": current_uid_var.get(), "key": key, "t": time.time(), "a": address_id,
+        "rid": rest_id, "rname": rest_name, "total": summary["total"],
+        "eta": summary["restaurant"]["eta"],
+        "items": [{k: it[k] for k in ("id", "name", "price", "quantity", "veg")} for it in summary["items"]],
+        "known": sorted(known_ids),
+    }
+    upi = req.payment_method.upper() == "UPI"
+
     # 3. Place it.
+    result: Any = None
     try:
-        result = await SwiggyApiClient().place_food_order(address_id=address_id, payment_method="Cash")
+        result = await SwiggyApiClient().place_food_order(
+            address_id=address_id, payment_method="UPI" if upi else "Cash", upi_qr=upi)
     except OrderDisabledError as exc:
         log.info("place_order_blocked_by_guard", reason=str(exc))
-        raise HTTPException(403, str(exc))
+        raise HTTPException(403, "Ordering through Bhook is switched off right now.")
+    except ReauthRequired:
+        raise  # login expired: Swiggy never took the order
     except Exception as exc:
-        log.error("place_order_failed", error=str(exc))
-        raise HTTPException(502, f"Swiggy didn't accept the order — nothing was ordered. {exc}")
+        log.error("place_order_failed", error=str(exc), error_type=type(exc).__name__)
+        if _clearly_rejected(exc):
+            raise HTTPException(502, f"Swiggy didn't accept the order — nothing was ordered. {exc}")
 
     # 4. Only a real Swiggy order counts as success.
     order_id = _order_id_from(result)
-    if not order_id:
-        try:
-            active_after = await read.get_food_orders(address_id, active_only=True)
-        except Exception:
-            active_after = []
-        new = [o for o in active_after
-               if str(o.get("orderId")) not in known_ids and _matches_restaurant(o, rest_id, rest_name)]
-        if new:
-            order_id = str(new[0].get("orderId"))
-    if not order_id:
-        _unconfirmed_attempt_at[req.session_id] = time.time()
-        log.error("place_order_unconfirmed", response=str(result)[:500])
-        raise HTTPException(
-            502,
-            "Swiggy didn't confirm this order. Check your Swiggy app before trying again.",
-        )
+    if _is_pending_payment(result):
+        waiting = _await_payment(result, order, key)
+        if waiting:
+            return waiting
+    elif order_id and not upi:
+        return _placed(order, order_id, "COD", key)
 
-    _unconfirmed_attempt_at.pop(req.session_id, None)
-    try:
-        from phases.phase_00.services import memory as user_memory
-        user_memory.record_order(
-            restaurant_id=rest_id,
-            restaurant_name=rest_name,
-            items=[{**it, "qty": it.get("quantity", 1)} for it in summary["items"]],
-            total=summary["total"],
-        )
-    except Exception as exc:
-        log.warning("memory_record_order_failed", error=str(exc))
-
-    log.info("order_placed", session=req.session_id, order_id=order_id,
-             total=summary["total"], restaurant=rest_name)
+    _hold_until[key] = time.time() + _RETRY_HOLDOFF_SECONDS
+    log.error("place_order_unconfirmed", got_fields=sorted(result) if isinstance(result, dict) else None)
     return {
-        "ok":         True,
-        "order_id":   order_id,
-        "total":      summary["total"],
-        "eta":        summary["restaurant"]["eta"],
-        "items":      summary["items"],
-        "restaurant": {**summary["restaurant"], "id": rest_id, "name": rest_name},
+        "ok": False, "status": "checking",
+        "token": sign_payload(_PENDING_PURPOSE, {**order, "k": "orders", "pay": "UPI" if upi else "COD"}),
+        "first_check_ms": _FIRST_CHECK_MS, "every_ms": _CHECK_EVERY_MS, "max_checks": _CHECKS,
+        "total": order["total"], "restaurant_name": rest_name,
     }
+
+
+def _await_payment(result: dict, order: dict, key: str) -> dict[str, Any] | None:
+    """Swiggy created a UPI order that is waiting for payment."""
+    url = result.get("bridgeUrl")
+    if not (result.get("paasId") and result.get("orderId") and str(url).startswith("https://")):
+        return None
+    # Echo only what Swiggy sent: lat/lng must never be guessed.
+    payment = {k: result[k] for k in ("paasId", "orderId", "addressId", "cartId", "lat", "lng")
+               if result.get(k) is not None}
+    payment.setdefault("addressId", order["a"])
+    window_s = min(max(_num(result.get("maxTimeToPollForInMs")) / 1000 or 300, 60), 900)
+    every_ms = int(min(max(_num(result.get("pollingIntervalInMs")) or 5_000, 3_000), 30_000))
+    _hold_until[key] = time.time() + window_s
+    log.info("upi_payment_started", order_id=payment["orderId"], window_s=window_s)
+    return {
+        "ok": False, "status": "awaiting_payment", "pay_url": url,
+        "token": sign_payload(_PENDING_PURPOSE, {**order, "k": "upi", "p": payment, "w": window_s}),
+        "first_check_ms": every_ms, "every_ms": every_ms, "window_ms": int(window_s * 1000),
+        "total": order["total"], "restaurant_name": order["rname"],
+    }
+
+
+def _placed(order: dict, order_id: str, payment: str, key: str) -> dict[str, Any]:
+    _hold_until.pop(key, None)
+    if order_id not in _recorded_orders:
+        _recorded_orders.add(order_id)
+        try:
+            from phases.phase_00.services import memory as user_memory
+            user_memory.record_order(
+                restaurant_id=order["rid"], restaurant_name=order["rname"],
+                items=[{**it, "qty": it.get("quantity", 1)} for it in order["items"]],
+                total=order["total"],
+            )
+        except Exception as exc:
+            log.warning("memory_record_order_failed", error=str(exc))
+        log.info("order_placed", order_id=order_id, payment=payment,
+                 total=order["total"], restaurant=order["rname"])
+    return {
+        "ok": True, "status": "placed", "order_id": order_id, "payment": payment,
+        "total": order["total"], "eta": order["eta"], "items": order["items"],
+        "restaurant": {"id": order["rid"], "name": order["rname"], "eta": order["eta"]},
+    }
+
+
+# ── /api/order/check — follow an attempt that isn't settled yet ──────────────
+
+@router.post("/check")
+async def check_order(req: CheckRequest) -> dict[str, Any]:
+    """One check. status: placed | pending | not_placed | unknown."""
+    order = verify_payload(_PENDING_PURPOSE, req.token)
+    if order is None or order.get("u") != current_uid_var.get():
+        raise HTTPException(404, "This order check is no longer valid. Check your Swiggy app.")
+    key = order["key"]
+    if order["k"] == "upi":
+        return await _check_payment(order, key)
+
+    try:
+        active = await SwiggyReadClient().get_food_orders(order["a"], active_only=True)
+    except ReauthRequired:
+        raise
+    except Exception as exc:
+        log.warning("order_check_failed", error=str(exc))
+        return {"status": "pending"}
+    for o in active:
+        oid = str(o.get("orderId") or "")
+        unpaid = re.search(r"payment|fail|cancel", str(o.get("orderStatus")), re.IGNORECASE)
+        if oid and oid not in order["known"] and not unpaid and _matches_restaurant(o, order["rid"], order["rname"]):
+            return _placed(order, oid, order["pay"], key)
+    return {"status": "pending"}
+
+
+def _not_placed(key: str, message: str) -> dict[str, Any]:
+    _hold_until.pop(key, None)
+    return {"status": "not_placed", "message": message}
+
+
+def _unknown(key: str, message: str) -> dict[str, Any]:
+    _hold_until[key] = time.time() + _RETRY_HOLDOFF_SECONDS
+    return {"status": "unknown", "message": message}
+
+
+async def _check_payment(order: dict, key: str) -> dict[str, Any]:
+    api = SwiggyApiClient()
+    payment = order["p"]
+    expired = time.time() > order["t"] + order["w"]
+    try:
+        seen = await api.check_payment_status(payment)
+    except ReauthRequired:
+        raise
+    except Exception as exc:
+        log.warning("payment_check_failed", order_id=payment["orderId"], error=str(exc))
+        seen = None
+    seen = seen if isinstance(seen, dict) else {}
+    status = str(seen.get("status") or "").lower().replace("_", "-")
+
+    if status == "refund-initiated":
+        return _not_placed(key, "The order didn't go through and Swiggy has started your refund. Check the Swiggy app.")
+    if status == "cancelled":
+        return _not_placed(key, "Swiggy cancelled this order. If you paid, the refund will show in the Swiggy app.")
+    if status == "cart-changed":
+        return _not_placed(key, "The price or stock changed, so nothing was ordered. Review your basket and try again.")
+    if status == "failed" or seen.get("isTerminalFailure") is True:
+        return _not_placed(key, "The payment didn't go through, so nothing was ordered. Try again.")
+
+    paid = status in ("success", "paid") or seen.get("isTerminalSuccess") is True
+    if paid and seen.get("confirmed") is True:
+        return _placed(order, str(payment["orderId"]), "UPI", key)
+    if not paid and not expired:
+        return {"status": "pending"}
+
+    # Paid but not finalised yet, or out of time: Swiggy wants confirm_order.
+    try:
+        done = await api.confirm_order(payment)
+    except ReauthRequired:
+        raise
+    except Exception as exc:
+        log.warning("confirm_order_failed", order_id=payment["orderId"], error=str(exc))
+        done = None
+    outcome = str(done.get("result") or "").lower() if isinstance(done, dict) else ""
+    if outcome == "success":
+        return _placed(order, str(payment["orderId"]), "UPI", key)
+    if outcome == "failed" and not paid:
+        return _not_placed(key, "The payment wasn't completed in time, so nothing was ordered. Try again.")
+    if outcome == "failed" or expired:
+        return _unknown(key, "Swiggy hasn't confirmed this order. If money left your account, don't pay again: "
+                             "check the order or refund in the Swiggy app.")
+    return {"status": "pending", "paid": paid}
 
 
 # ── /api/order/status/{order_id} — for OrderStatus polling ────────────────────

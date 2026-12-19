@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Callable, Awaitable
 
 from pydantic import ValidationError
@@ -40,6 +41,16 @@ def set_parse_override(
 
 
 # ── Public API ─────────────────────────────────────────────────────────────────
+
+def basic_intent(message: str) -> UserIntent:
+    """Keep budget and diet when the LLM is unreachable; the text is the query."""
+    text = message.lower()
+    budget = re.search(r"(?:under|below|within|max|upto|up to|less than|₹|\brs\.?)\s*(?:₹|rs\.?)?\s*(\d{2,4})\b", text)
+    amount = int(budget.group(1)) if budget else None
+    diet = "nonveg" if re.search(r"\bnon[\s-]?veg", text) else "veg" if re.search(r"\bveg(etarian)?\b", text) else None
+    return UserIntent(search_query=message, veg_nonveg=diet,
+                      budget_max=amount if amount and amount <= 5000 else None)
+
 
 async def parse_intent(message: str, context: list[dict]) -> UserIntent:
     """

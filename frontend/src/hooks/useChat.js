@@ -1,8 +1,13 @@
 import { useState, useCallback, useRef } from "react";
 import { streamChat } from "./useSSE";
+import { randomId } from "../randomId";
+import { countStudyMessage, markStudy } from "../study";
 
 let _uid = 0;
 const uid = () => `m${++_uid}`;
+// The server ties a session to the first person who uses it, so ids must be
+// unique across people, not just within this page.
+const newSessionId = () => `s-${randomId()}`;
 
 // message shapes:
 //   { id, type: 'user', text }
@@ -13,7 +18,8 @@ const uid = () => `m${++_uid}`;
 export function useChat() {
   const [messages, setMessages] = useState([]);
   const [isTyping, setIsTyping] = useState(false);
-  const sessionId = useRef(uid());
+  const [initialSessionId] = useState(newSessionId);
+  const sessionId = useRef(initialSessionId);
 
   // push returns the id of the new message so the caller can later remove
   // or update it (e.g. the placeholder "thinking" bubble).
@@ -32,9 +38,10 @@ export function useChat() {
   }, []);
 
   const sendMessage = useCallback(
-    async (text) => {
+    async (text, { auto = false } = {}) => {
       const trimmed = text.trim();
       if (!trimmed) return;
+      if (!auto) countStudyMessage(); // "add <dish>" is sent by the Add button, not the user
 
       consumeOlderQR();
       push({ type: "user", text: trimmed });
@@ -74,6 +81,7 @@ export function useChat() {
               thinkingMsgId = null;
             }
             push({ type: "cards", dishes: event.dishes || [], refine: true });
+            if (event.dishes?.length) markStudy("first_dishes");
           }
         }
       } catch {
@@ -96,7 +104,7 @@ export function useChat() {
   }, []);
 
   const reset = useCallback(() => {
-    sessionId.current = uid();
+    sessionId.current = newSessionId();
     setMessages([]);
     setIsTyping(false);
   }, []);

@@ -3,6 +3,7 @@ import ChatPanel from "./components/Chat/ChatPanel";
 import DesktopShell from "./components/Layout/DesktopShell";
 import AuthGate from "./components/Auth/AuthGate";
 import ReconnectBanner from "./components/Auth/ReconnectBanner";
+import StudyBar from "./components/StudyBar";
 
 export default function App() {
   const [device, setDevice] = useState("desktop");
@@ -11,6 +12,7 @@ export default function App() {
     <AuthGate>
       <div className="app">
         <ReconnectBanner />
+        <StudyBar />
         {device === "desktop" ? (
           <DesktopShell />
         ) : (

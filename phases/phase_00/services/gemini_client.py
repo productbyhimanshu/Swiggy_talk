@@ -1,8 +1,9 @@
 """LLM client adapter — Emergent universal key (OpenAI-compatible proxy).
 
 Routes Gemini calls through https://integrations.emergentagent.com/llm when
-EMERGENT_LLM_KEY is set (no 20 req/day free-tier cap); falls back to the
-direct google-genai SDK with GEMINI_API_KEY otherwise.
+EMERGENT_LLM_KEY is set (no 20 req/day free-tier cap). Uses the direct
+google-genai SDK with GEMINI_API_KEY when there is no Emergent key, or when
+Emergent refuses or fails a call.
 
 Exposes the same minimal surface the agents already use
 (`generate_content` / `generate_content_async` with a generation_config dict
@@ -12,17 +13,28 @@ and a `.text` response attribute), so call sites and test mocks stay unchanged.
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import httpx
 
 from phases.phase_00.config import get_settings
+from phases.phase_00.logging_setup import get_logger
+
+log = get_logger(__name__)
 
 EMERGENT_BASE_URL = "https://integrations.emergentagent.com/llm/v1/chat/completions"
 # gemini-2.0-flash was retired upstream; 2.5-flash is the current equivalent.
 # LiteLLM-prefixed name as listed by the proxy's /v1/models.
 DEFAULT_MODEL = "gemini/gemini-2.5-flash"
+DIRECT_MODEL = "gemini-2.5-flash-lite"
 _TIMEOUT = 30.0
+
+# After Emergent refuses the key (inactive, out of credit), go straight to
+# Gemini for a while instead of paying for a failed call every time.
+_REFUSED = {401, 402, 403}
+_REFUSED_COOLDOWN = 600.0
+_emergent_off_until = 0.0
 
 
 class _Response:
@@ -88,41 +100,59 @@ class GeminiModel:
     def __init__(self, api_key: str | None = None, model: str = DEFAULT_MODEL) -> None:
         settings = get_settings()
         self._emergent_key = settings.emergent_llm_key
+        self._gemini_key = api_key or settings.gemini_api_key
         self._model = model
-        if not self._emergent_key:
-            # Fallback: direct google-genai SDK
-            from google import genai
-            self._direct = genai.Client(api_key=api_key or settings.gemini_api_key)
-        else:
-            self._direct = None
+        self._client = None
 
-    # ── Emergent proxy path ────────────────────────────────────────────────────
+    def _use_emergent(self) -> bool:
+        return bool(self._emergent_key) and not (self._gemini_key and time.monotonic() < _emergent_off_until)
 
-    def _headers(self) -> dict:
+    def _switch_to_gemini(self, exc: Exception) -> None:
+        """Note the failure, or re-raise it when there is no Gemini key to use."""
+        global _emergent_off_until
+        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+        log.warning("emergent_llm_failed", status=status, error_type=type(exc).__name__,
+                    using_gemini=bool(self._gemini_key))
+        if not self._gemini_key:
+            raise exc
+        if status in _REFUSED:
+            _emergent_off_until = time.monotonic() + _REFUSED_COOLDOWN
+
+    def _request(self, contents: Any, generation_config: dict | None) -> dict:
         return {
-            "Authorization": f"Bearer {self._emergent_key}",
-            "Content-Type": "application/json",
+            "headers": {"Authorization": f"Bearer {self._emergent_key}", "Content-Type": "application/json"},
+            "json": _build_payload(self._model, contents, generation_config),
         }
 
+    def _direct(self):
+        # Keep a reference: a genai.Client closes its connection as soon as
+        # it is garbage-collected, even in the middle of a call.
+        if self._client is None:
+            from google import genai
+            self._client = genai.Client(api_key=self._gemini_key)
+        return self._client
+
     def generate_content(self, contents: Any, generation_config: dict | None = None):
-        if self._direct is not None:
-            return self._direct.models.generate_content(
-                model="gemini-2.5-flash-lite", contents=contents,
-                config=generation_config or None,
-            )
-        payload = _build_payload(self._model, contents, generation_config)
-        resp = httpx.post(EMERGENT_BASE_URL, headers=self._headers(), json=payload, timeout=_TIMEOUT)
-        resp.raise_for_status()
-        return _Response(_extract_text(resp.json()))
+        if self._use_emergent():
+            try:
+                resp = httpx.post(EMERGENT_BASE_URL, timeout=_TIMEOUT, **self._request(contents, generation_config))
+                resp.raise_for_status()
+                return _Response(_extract_text(resp.json()))
+            except httpx.HTTPError as exc:
+                self._switch_to_gemini(exc)
+        return self._direct().models.generate_content(
+            model=DIRECT_MODEL, contents=contents, config=generation_config or None,
+        )
 
     async def generate_content_async(self, contents: Any, generation_config: dict | None = None):
-        if self._direct is not None:
-            return await self._direct.aio.models.generate_content(
-                model="gemini-2.5-flash-lite", contents=contents,
-                config=generation_config or None,
-            )
-        payload = _build_payload(self._model, contents, generation_config)
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            resp = await client.post(EMERGENT_BASE_URL, headers=self._headers(), json=payload)
-            resp.raise_for_status()
-            return _Response(_extract_text(resp.json()))
+        if self._use_emergent():
+            try:
+                async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                    resp = await client.post(EMERGENT_BASE_URL, **self._request(contents, generation_config))
+                resp.raise_for_status()
+                return _Response(_extract_text(resp.json()))
+            except httpx.HTTPError as exc:
+                self._switch_to_gemini(exc)
+        return await self._direct().aio.models.generate_content(
+            model=DIRECT_MODEL, contents=contents, config=generation_config or None,
+        )

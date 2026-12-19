@@ -1,17 +1,18 @@
 import { useEffect, useState } from "react";
 import { Close } from "../../icons/index.jsx";
 import { apiFetch } from "../../api/fetch";
+import { markStudy } from "../../study";
 
 /**
  * Phase 13 — Review screen.
  *
  * Server is the single source of truth. We POST /api/order/review which
  * re-fetches the Swiggy cart and re-runs the ₹1000 cap + restaurant-OPEN gates.
- * On confirm, POST /api/order/place actually places the order (gated behind
- * ORDER_ENABLED + EVAL_SUITE_PASSED on the backend — a 403 means the gate is
- * closed and we surface the message verbatim).
+ * On confirm, POST /api/order/place places the order (gated behind
+ * ORDER_ENABLED on the backend). Only status "placed" is a real order; UPI and
+ * unclear replies go to onPending, which keeps checking (PendingOrder.jsx).
  */
-export default function ReviewSheet({ open, onClose, sessionId, onPlaced, cart, restaurant }) {
+export default function ReviewSheet({ open, onClose, sessionId, onPlaced, onPending, checkedApp, cart, restaurant }) {
   const clientPayload = () => {
     const items = Object.values(cart || {}).map((it) => ({
       id:            String(it.dish.id),
@@ -31,6 +32,7 @@ export default function ReviewSheet({ open, onClose, sessionId, onPlaced, cart, 
   const [placing, setPlacing]   = useState(false);
   const [error, setError]       = useState(null);
   const [placeErr, setPlaceErr] = useState(null);
+  const [payment, setPayment]   = useState("COD");
 
   useEffect(() => {
     if (!open) {
@@ -54,7 +56,14 @@ export default function ReviewSheet({ open, onClose, sessionId, onPlaced, cart, 
         }
         return r.json();
       })
-      .then((data) => alive && setSummary(data))
+      .then((data) => {
+        if (!alive) return;
+        setSummary(data);
+        const opts = data.payment_options || {};
+        setPayment(opts.upi && !opts.cod ? "UPI" : "COD"); // cash first when Swiggy lists it
+        // Only a basket Swiggy confirmed counts as ready to order.
+        if (!data.issues?.length) markStudy("review_ready");
+      })
       .catch((e) => alive && setError(e.message))
       .finally(() => alive && setLoading(false));
     return () => { alive = false; };
@@ -70,21 +79,30 @@ export default function ReviewSheet({ open, onClose, sessionId, onPlaced, cart, 
         body: JSON.stringify({
           session_id: sessionId,
           confirmed: true,
-          payment_method: "COD",
+          payment_method: payment,
+          checked_app: !!checkedApp,
           ...clientPayload(),
         }),
       });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.detail || `Order failed (${r.status})`);
-      onPlaced?.(data);
+      if (!r.ok) throw new Error(data.detail || LOST_REPLY);
+      if (data.status === "placed") onPlaced?.(data);
+      else if (data.token) onPending?.(data);
+      else throw new Error(LOST_REPLY);
     } catch (e) {
-      setPlaceErr(e.message);
+      // fetch rejects with TypeError when the connection drops mid-order.
+      setPlaceErr(e instanceof TypeError ? LOST_REPLY : e.message);
     } finally {
       setPlacing(false);
     }
   }
 
   if (!open) return null;
+
+  const opts = summary?.payment_options || {};
+  const cashOffered = opts.cod !== false;
+  const total = summary ? `₹${summary.total.toFixed(0)}` : "";
+  const canPlace = !!summary?.can_place_order && (cashOffered || opts.upi);
 
   return (
     <div className="basket-overlay" onClick={onClose}>
@@ -173,11 +191,30 @@ export default function ReviewSheet({ open, onClose, sessionId, onPlaced, cart, 
                 <span>₹{summary.total.toFixed(0)}</span>
               </div>
               <div style={metaRow}>
-                <span style={codChip}>COD only</span>
                 {summary.restaurant?.eta && (
                   <span style={etaChip}>~{summary.restaurant.eta} min</span>
                 )}
               </div>
+            </div>
+
+            {/* payment */}
+            <div style={payBox} role="radiogroup" aria-label="Payment method">
+              {cashOffered && (
+                <label style={payRow}>
+                  <input type="radio" name="payment" checked={payment === "COD"} disabled={placing} onChange={() => setPayment("COD")} />
+                  <span>
+                    Pay on delivery
+                    {opts.upi && opts.cod == null && <span style={payNote}>Swiggy didn't list this for your basket, so it may be refused</span>}
+                  </span>
+                </label>
+              )}
+              {opts.upi && (
+                <label style={payRow}>
+                  <input type="radio" name="payment" checked={payment === "UPI"} disabled={placing} onChange={() => setPayment("UPI")} />
+                  <span>UPI<span style={payNote}>Any UPI app, or scan a QR</span></span>
+                </label>
+              )}
+              {!cashOffered && !opts.upi && <div style={payNote}>Swiggy has no payment method Bhook supports for this basket.</div>}
             </div>
 
             {/* issues */}
@@ -190,7 +227,7 @@ export default function ReviewSheet({ open, onClose, sessionId, onPlaced, cart, 
             {/* orders-disabled notice */}
             {!summary.orders_enabled && (
               <div style={disabledBox}>
-                {summary.disabled_reason || "Orders are disabled in dev."}
+                {summary.disabled_reason || "Ordering through Bhook is switched off right now."}
               </div>
             )}
 
@@ -207,11 +244,11 @@ export default function ReviewSheet({ open, onClose, sessionId, onPlaced, cart, 
               </button>
               <button
                 className="primary"
-                disabled={!summary.can_place_order || placing}
+                disabled={!canPlace || placing}
                 onClick={placeOrder}
-                style={!summary.can_place_order ? { opacity: 0.55 } : undefined}
+                style={!canPlace ? { opacity: 0.55 } : undefined}
               >
-                {placing ? "Placing…" : `Place order · COD ₹${summary.total.toFixed(0)}`}
+                {placing ? "Placing…" : payment === "UPI" ? `Pay ${total} with UPI` : `Place order · ${total} on delivery`}
               </button>
             </div>
           </>
@@ -221,13 +258,18 @@ export default function ReviewSheet({ open, onClose, sessionId, onPlaced, cart, 
   );
 }
 
+const LOST_REPLY =
+  "Bhook lost contact while ordering, so it may have gone through. Check the Swiggy app before trying again.";
+
 const padState = { textAlign: "center", padding: "40px 16px", color: "var(--mute)", fontSize: 13 };
 const addrBox  = { padding: "10px 16px", borderBottom: "1px solid var(--line, #eee)" };
 const addrLabel = { fontSize: 10, color: "var(--mute)", textTransform: "uppercase", letterSpacing: ".06em" };
 const addrText  = { fontSize: 14, fontWeight: 600, marginTop: 2 };
 const addrSub   = { fontSize: 12, color: "var(--mute)", marginTop: 2 };
 const metaRow   = { display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" };
-const codChip   = { fontSize: 11, padding: "3px 8px", background: "#f5f1ea", borderRadius: 999, fontWeight: 600 };
+const payBox    = { padding: "4px 16px 8px", display: "grid", gap: 8 };
+const payRow    = { display: "flex", gap: 10, alignItems: "flex-start", fontSize: 14, fontWeight: 600, cursor: "pointer" };
+const payNote   = { display: "block", fontSize: 12, fontWeight: 400, color: "var(--mute)" };
 const etaChip   = { fontSize: 11, padding: "3px 8px", background: "#eef6e8", borderRadius: 999, fontWeight: 600 };
 const issuesBox = { margin: "8px 16px", padding: "10px 12px", background: "#fff4e6", borderRadius: 8, fontSize: 12, color: "#a85d00" };
 const disabledBox = { margin: "8px 16px", padding: "10px 12px", background: "#fdecea", borderRadius: 8, fontSize: 12, color: "#a83232" };
