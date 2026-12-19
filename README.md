@@ -213,7 +213,7 @@ python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -r backend/requirements.txt
 cp .env.example .env
-# Edit .env: add EMERGENT_LLM_KEY (or GEMINI_API_KEY), Swiggy OAuth creds
+# Edit .env: add OPENROUTER_API_KEY, Swiggy OAuth creds
 ```
 
 ### 2. Swiggy OAuth

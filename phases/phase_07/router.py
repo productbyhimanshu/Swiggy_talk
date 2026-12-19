@@ -19,8 +19,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from phases.phase_00.config import get_settings
-from phases.phase_00.services.gemini_client import GeminiModel
+from phases.phase_00.services.llm_client import LLMClient
 from phases.phase_00.logging_setup import get_logger
 from phases.phase_01.models.intent import UserIntent
 from phases.phase_01.models.state import ConversationState, check_staleness
@@ -200,9 +199,8 @@ def _resolve_clarify_intent(msg: str, state: ConversationState) -> UserIntent:
 async def stream_response(request: ChatRequest, client_request: Request):
     """Async generator that yields SSE events."""
     state = get_session(request.session_id)
-    settings = get_settings()
 
-    gemini_client = GeminiModel(api_key=settings.gemini_api_key)
+    gemini_client = LLMClient()
     swiggy_client = SwiggyReadClient()
 
     # ── 1. Staleness check ────────────────────────────────────────────────────

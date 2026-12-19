@@ -38,7 +38,7 @@ def clean_env(monkeypatch):
     for key in (
         "ORDER_ENABLED",
         "EVAL_SUITE_PASSED",
-        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
         "SWIGGY_OAUTH_CLIENT_ID",
     ):
         monkeypatch.delenv(key, raising=False)

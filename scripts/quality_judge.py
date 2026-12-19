@@ -30,8 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 logging.disable(logging.CRITICAL)
 
-from phases.phase_00.config import get_settings  # noqa: E402
-from phases.phase_00.services.gemini_client import GeminiModel  # noqa: E402
+from phases.phase_00.services.llm_client import LLMClient  # noqa: E402
 from phases.phase_01.models.intent import UserIntent  # noqa: E402
 from phases.phase_06.agents.persona import format_recommendations  # noqa: E402
 
@@ -204,8 +203,7 @@ async def main() -> int:
     print("=" * 64)
     print("  QUALITY JUDGE — 12 scenarios scored on 4 axes")
     print("=" * 64)
-    settings = get_settings()
-    client = GeminiModel(api_key=settings.gemini_api_key)
+    client = LLMClient()
     start = time.time()
 
     rows: list[tuple[str, dict, str]] = []

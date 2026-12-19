@@ -34,9 +34,7 @@ services:
         value: info
 
       # Set in the Render dashboard (kept out of the repo).
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: EMERGENT_LLM_KEY
+      - key: OPENROUTER_API_KEY
         sync: false
       # Optional — blank means dynamic registration on first login (cached in SQLite).
       - key: SWIGGY_OAUTH_CLIENT_ID

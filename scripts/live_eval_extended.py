@@ -23,13 +23,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 logging.disable(logging.CRITICAL)
 
-from phases.phase_00.config import get_settings  # noqa: E402
 from phases.phase_01.models.intent import UserIntent  # noqa: E402
 
 
 def _client():
-    from phases.phase_00.services.gemini_client import GeminiModel
-    return GeminiModel(api_key=get_settings().gemini_api_key)
+    from phases.phase_00.services.llm_client import LLMClient
+    return LLMClient()
 
 
 # ── 1. Multi-turn context carry-forward ───────────────────────────────────────

@@ -115,7 +115,7 @@ SSE streaming is built-in (StreamingResponse)
 Scoring algorithm is cleaner in Python
 Type hints catch bugs at dev time
 Environment variables
-GEMINI_API_KEY=xxxxx
+OPENROUTER_API_KEY=xxxxx
 SWIGGY_OAUTH_CLIENT_ID=xxxxx
 SWIGGY_OAUTH_CLIENT_SECRET=xxxxx
 SWIGGY_OAUTH_REDIRECT_URI=http://localhost:3000/callback

@@ -24,7 +24,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 logging.disable(logging.CRITICAL)
 
 from phases.phase_01.models.intent import UserIntent  # noqa: E402
-from phases.phase_00.config import get_settings  # noqa: E402
 
 CALL_GAP_SECS = 0.5  # Emergent proxy has no free-tier rate cap
 
@@ -109,11 +108,10 @@ async def eval_intent() -> tuple[int, int, list[str]]:
 
 
 async def eval_persona() -> tuple[int, int, list[str]]:
-    from phases.phase_00.services.gemini_client import GeminiModel
+    from phases.phase_00.services.llm_client import LLMClient
     from phases.phase_06.agents.persona import format_recommendations
 
-    settings = get_settings()
-    client = GeminiModel(api_key=settings.gemini_api_key)
+    client = LLMClient()
 
     total = len(PERSONA_CASES)
     passed = 0

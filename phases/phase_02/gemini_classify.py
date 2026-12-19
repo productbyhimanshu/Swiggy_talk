@@ -42,7 +42,7 @@ async def gemini_classify(message: str, state: ConversationState) -> Route:
             return Route.NEW_SEARCH
 
     settings = get_settings()
-    if not settings.gemini_api_key:
+    if not settings.openrouter_api_key:
         log.warning("gemini_classify_skipped", reason="no_api_key")
         return Route.NEW_SEARCH
 
@@ -60,10 +60,10 @@ async def gemini_classify(message: str, state: ConversationState) -> Route:
 
 
 def _call_gemini_sync(message: str, state: ConversationState) -> Route:
-    from phases.phase_00.services.gemini_client import GeminiModel
+    from phases.phase_00.services.llm_client import LLMClient
 
     settings = get_settings()
-    model = GeminiModel(api_key=settings.gemini_api_key)
+    model = LLMClient()
 
     context = state.get_context_window()[-2:]
     prompt = (

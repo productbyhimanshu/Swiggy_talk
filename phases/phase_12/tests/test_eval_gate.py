@@ -149,11 +149,11 @@ def test_order_enabled_unlocks_orders_allowed():
 
     get_settings.cache_clear()
     try:
-        s = Settings(ORDER_ENABLED=True, GEMINI_API_KEY="test")
+        s = Settings(ORDER_ENABLED=True, OPENROUTER_API_KEY="test")
         assert s.order_enabled is True
         assert s.orders_allowed is True
 
-        s2 = Settings(ORDER_ENABLED=False, GEMINI_API_KEY="test")
+        s2 = Settings(ORDER_ENABLED=False, OPENROUTER_API_KEY="test")
         assert s2.orders_allowed is False
     finally:
         get_settings.cache_clear()

@@ -108,13 +108,13 @@ async def parse_intent(message: str, context: list[dict]) -> UserIntent:
 
 def _call_gemini_sync(message: str, context: list[dict]) -> UserIntent:
     """Synchronous Gemini call — executed in a thread via asyncio.to_thread."""
-    from phases.phase_00.services.gemini_client import GeminiModel  # local import keeps startup fast
+    from phases.phase_00.services.llm_client import LLMClient  # local import keeps startup fast
 
     settings = get_settings()
-    if not settings.gemini_api_key:
-        raise IntentParseError("GEMINI_API_KEY not set — cannot call Agent 1")
+    if not settings.openrouter_api_key:
+        raise IntentParseError("OPENROUTER_API_KEY not set — cannot call Agent 1")
 
-    model = GeminiModel(api_key=settings.gemini_api_key)
+    model = LLMClient()
 
     raw_schema = UserIntent.model_json_schema()
     

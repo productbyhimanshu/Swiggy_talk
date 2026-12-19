@@ -238,6 +238,11 @@ def _extract_bubbles(raw: str) -> list[dict[str, Any]]:
         except json.JSONDecodeError:
             return []
 
+    # JSON mode makes some models return an object: one bubble, or a list
+    # wrapped under a key such as {"bubbles": [...]}.
+    if isinstance(parsed, dict):
+        parsed = [parsed] if "text" in parsed else next(
+            (v for v in parsed.values() if isinstance(v, list)), [])
     if not isinstance(parsed, list):
         return []
     bubbles = [b for b in parsed if isinstance(b, dict) and "text" in b]
